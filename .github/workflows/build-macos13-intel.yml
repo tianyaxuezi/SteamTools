@@ -22,17 +22,18 @@ permissions:
 jobs:
   build:
     name: macOS 13 Intel (osx-x64)
-    # xcode-27 镜像自带 Xcode 27.2；.NET 10 的 macOS workload (27.2.10029)
-    # 支持在 Xcode 27.2 上构建，且 .NET 10 可目标 macOS 13.0。
-    runs-on: xcode-27
-    timeout-minutes: 120
+    # 真正的 Intel runner（macOS 26 + Xcode 26.4），排队比 xcode-27 快。
+    # .NET 10 的 macOS workload (10.0.203.1) 官方匹配 Xcode 26.4，
+    # 且 .NET 10 可目标最低 macOS 12.0，因此能构建出兼容 13.0 的程序。
+    runs-on: macos-26-intel
+    timeout-minutes: 90
 
     env:
       PUBLISH_PROJECT: src/BD.WTTS.Client.Tools.Publish/BD.WTTS.Client.Tools.Publish.csproj
       PUBLISH_RID: osx-x64
-      DOTNET_SDK: 10.0.405
-      DOTNET_WORKLOAD_SET: 10.0.405.1
-      # 目标最低系统版本：13.0 覆盖所有需要的位置
+      DOTNET_SDK: 10.0.203
+      DOTNET_WORKLOAD_SET: 10.0.203.1
+      # 目标最低系统版本
       MIN_MACOS: '13.0'
 
     steps:
@@ -42,6 +43,14 @@ jobs:
           path: source
           submodules: recursive
           persist-credentials: false
+
+      - name: Diagnose environment
+        shell: bash
+        run: |
+          echo "=== uname ==="; uname -a
+          echo "=== macOS ==="; sw_vers
+          echo "=== Xcode available ==="; ls -d /Applications/Xcode*.app 2>/dev/null || true
+          echo "=== rust ==="; (rustc --version; cargo --version) 2>&1 || true
 
       # ---------- 临时降级到 .NET 10 / macOS 13（仅改 CI 工作副本，不提交） ----------
       - name: Patch build to .NET 10 and macOS 13
@@ -83,8 +92,7 @@ jobs:
           echo "==> 校验改动结果"
           grep -n "DotNet_Version" src/Directory.Build.props
           grep -rn "SupportedOSPlatformVersion.*macos" src/TFM_*.props
-          grep -n "MACOSX_DEPLOYMENT_TARGET" build/native-dtls/build-macos-x64.sh
-          cat global.json
+          grep -n "MACOSX_DEPLOYMENT_TARGET" build/native-dtls/build-macos-x64.sh | head -1
           find . -name '*.bak' -delete
 
       - name: Set up .NET 10
@@ -92,31 +100,48 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_SDK }}
 
-      - name: Verify dotnet version
+      - name: Verify dotnet
         shell: bash
         working-directory: source
-        run: dotnet --version
+        run: |
+          echo "=== dotnet --version ==="; dotnet --version
+          echo "=== dotnet --info ==="; dotnet --info
 
-      - name: Set up macOS workload (.NET 10)
+      - name: Select Xcode 26.4 and install macOS workload
         shell: bash
         working-directory: source
         run: |
           set -euo pipefail
-          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          XCODE_PATH="/Applications/Xcode_26.4.1.app/Contents/Developer"
+          if [ ! -d "$XCODE_PATH" ]; then
+            XCODE_PATH="/Applications/Xcode_26.4.app/Contents/Developer"
+          fi
+          if [ ! -d "$XCODE_PATH" ]; then
+            XCODE_PATH="$(ls -d /Applications/Xcode_26*.app/Contents/Developer 2>/dev/null | head -1)"
+          fi
+          echo "Using Xcode: $XCODE_PATH"
+          sudo xcode-select --switch "$XCODE_PATH"
+          xcodebuild -version
+          echo "=== installing macOS workload ==="
           dotnet workload install macos --version "$DOTNET_WORKLOAD_SET"
+          echo "=== installed workloads ==="
+          dotnet workload list
 
       - name: Build Intel macOS DTLS libraries
         shell: bash
         working-directory: source
-        run: bash build/native-dtls/build-macos-x64.sh
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
+          bash build/native-dtls/build-macos-x64.sh
 
       - name: Publish (JIT + Native AOT)
         shell: bash
         working-directory: source
         env:
-          # 关键：让 publish 工具以 net10.0-macos 为目标框架
           WttsDesktopTargetFrameworks: net10.0-macos
         run: |
+          set -euo pipefail
           dotnet run --project "$PUBLISH_PROJECT" --configuration Release --no-launch-profile -- \
             run --rids "$PUBLISH_RID" --aot true
 
