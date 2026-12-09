@@ -1,0 +1,154 @@
+name: Build macOS 13 Intel (osx-x64, .NET 10)
+
+# 为 Intel 芯片 + macOS 13 (Ventura) 构建可运行版本。
+#
+# 背景：上游自 2026-10 起升级到 .NET 11，而 .NET 11 的 macOS workload
+# 在 SDK 层面强制最低系统版本为 macOS 14.0，导致构建出的 osx-x64 包
+# 无法在 macOS 13 上安装/运行。.NET 10 的 macOS workload 最低可目标
+# macOS 12.0，因此这里用 .NET 10 重新编译并把最低版本设为 13.0。
+#
+# 本工作流不修改任何入库源码：所有版本改动都只在 CI 工作目录里用 sed
+# 临时完成，不提交。因此你可以随时从上游 develop 合并更新，不会产生冲突。
+#
+# 用法：在 Actions 页面手动运行 "Build macOS 13 Intel" 工作流，
+# 完成后从该次运行的 Artifacts 下载 macos13-intel-dmg。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS 13 Intel (osx-x64)
+    # xcode-27 镜像自带 Xcode 27.2；.NET 10 的 macOS workload (27.2.10029)
+    # 支持在 Xcode 27.2 上构建，且 .NET 10 可目标 macOS 13.0。
+    runs-on: xcode-27
+    timeout-minutes: 120
+
+    env:
+      PUBLISH_PROJECT: src/BD.WTTS.Client.Tools.Publish/BD.WTTS.Client.Tools.Publish.csproj
+      PUBLISH_RID: osx-x64
+      DOTNET_SDK: 10.0.405
+      DOTNET_WORKLOAD_SET: 10.0.405.1
+      # 目标最低系统版本：13.0 覆盖所有需要的位置
+      MIN_MACOS: '13.0'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          path: source
+          submodules: recursive
+          persist-credentials: false
+
+      # ---------- 临时降级到 .NET 10 / macOS 13（仅改 CI 工作副本，不提交） ----------
+      - name: Patch build to .NET 10 and macOS 13
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          echo "==> global.json: SDK -> ${DOTNET_SDK}"
+          python3 - "$DOTNET_SDK" <<'PY'
+          import json, sys
+          path = "global.json"
+          with open(path, encoding="utf-8") as f:
+              data = json.load(f)
+          data["sdk"]["version"] = sys.argv[1]
+          data["sdk"]["rollForward"] = "latestPatch"
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          print(open(path, encoding="utf-8").read())
+          PY
+
+          echo "==> src/Directory.Build.props: DotNet_Version 11.0 -> 10.0"
+          sed -i.bak 's#<DotNet_Version>11\.0</DotNet_Version>#<DotNet_Version>10.0</DotNet_Version>#' src/Directory.Build.props
+
+          echo "==> TFM props: macOS SupportedOSPlatformVersion 14.0 -> ${MIN_MACOS}"
+          for f in \
+            src/TFM_NETX_WITH_ALL.props \
+            src/TFM_NETX_SINGLE.props \
+            src/TFM_NETX_WITH_WINDOWS.props \
+            src/TFM_NETX_WITH_DESKTOP.props; do
+            sed -i.bak "s#\(GetTargetPlatformIdentifier('\$(TargetFramework)')) == 'macos'\">\)14\.0#\1${MIN_MACOS}#" "$f"
+          done
+
+          echo "==> Directory.Build.targets: net11.0 -> net10.0"
+          sed -i.bak 's#net11\.0#net10.0#g' Directory.Build.targets
+
+          echo "==> build/native-dtls/build-macos-x64.sh: deployment target 14.0 -> ${MIN_MACOS}"
+          sed -i.bak "s#MACOSX_DEPLOYMENT_TARGET:-14\.0#MACOSX_DEPLOYMENT_TARGET:-${MIN_MACOS}#" build/native-dtls/build-macos-x64.sh
+
+          echo "==> 校验改动结果"
+          grep -n "DotNet_Version" src/Directory.Build.props
+          grep -rn "SupportedOSPlatformVersion.*macos" src/TFM_*.props
+          grep -n "MACOSX_DEPLOYMENT_TARGET" build/native-dtls/build-macos-x64.sh
+          cat global.json
+          find . -name '*.bak' -delete
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+
+      - name: Verify dotnet version
+        shell: bash
+        working-directory: source
+        run: dotnet --version
+
+      - name: Set up macOS workload (.NET 10)
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          dotnet workload install macos --version "$DOTNET_WORKLOAD_SET"
+
+      - name: Build Intel macOS DTLS libraries
+        shell: bash
+        working-directory: source
+        run: bash build/native-dtls/build-macos-x64.sh
+
+      - name: Publish (JIT + Native AOT)
+        shell: bash
+        working-directory: source
+        env:
+          # 关键：让 publish 工具以 net10.0-macos 为目标框架
+          WttsDesktopTargetFrameworks: net10.0-macos
+        run: |
+          dotnet run --project "$PUBLISH_PROJECT" --configuration Release --no-launch-profile -- \
+            run --rids "$PUBLISH_RID" --aot true
+
+      - name: Collect DMG packages
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          publish_dir='src/BD.WTTS.Client.Avalonia.App/bin/Release/Publish'
+          out='../release-assets'
+          mkdir -p "$out"
+          echo "==> publish dir contents:"
+          ls -la "$publish_dir"
+          count=0
+          for f in "$publish_dir"/*.dmg; do
+            [ -e "$f" ] || continue
+            echo "copying $(basename "$f")"
+            cp "$f" "$out/"
+            count=$((count+1))
+          done
+          if [ "$count" -lt 1 ]; then
+            echo "ERROR: no DMG produced" >&2
+            exit 1
+          fi
+          echo "==> release assets:"
+          ls -lh "$out"
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos13-intel-dmg
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
