@@ -273,7 +273,11 @@ jobs:
           done < <(find "$nuget_root" -type f -name '*.dylib' -print0 2>/dev/null)
           echo "thinned $count universal dylibs"
 
-      - name: Publish (JIT + Native AOT)
+      # 只构建 JIT 版本：Native AOT 阶段由 build/publish-native.ps1 内部硬编码
+      # net11.0（-f net11.0-macos），在 .NET 10 SDK 下会报 NETSDK1045；而且
+      # AOT 会破坏本项目基于动态程序集加载的插件系统。JIT DMG 是完整自包含
+      # 应用包，可在 macOS 13 Intel 上直接运行，因此这里显式关闭 AOT。
+      - name: Publish (JIT)
         shell: bash
         working-directory: source
         env:
@@ -281,7 +285,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet run --project "$PUBLISH_PROJECT" --configuration Release --no-launch-profile -- \
-            run --rids "$PUBLISH_RID" --aot true
+            run --rids "$PUBLISH_RID" --aot false
 
       - name: Collect DMG packages
         shell: bash
