@@ -121,8 +121,15 @@ jobs:
               s = s.replace('net$(DotNet_Version_LTS)-macos;net$(DotNet_Version_STS)-macos', 'net$(DotNet_Version_LTS)-macos')
               s = s.replace('net$(DotNet_Version_LTS)-windows10.0.19041.0;net$(DotNet_Version_STS)-windows10.0.19041.0',
                             'net$(DotNet_Version_LTS)-windows10.0.19041.0')
+              # 保护 runtime-async 的 feature 判断：net10 下必须保持 net11.0。
+              # 否则会在 net10 启用 .NET 11 runtime-async，生成 .NET 10 runtime
+              # 无法加载的 IL（TypeLoadException "format is invalid"）。
+              guard = '@@NET11_FEATURE_GUARD@@'
+              s = re.sub(r"(IsTargetFrameworkCompatible\('[^']*', ')net11\.0('\))",
+                         lambda m: m.group(1) + guard + m.group(2), s)
               # 其余 net11.0 -> net10.0
               s = s.replace('net11.0', 'net10.0')
+              s = s.replace(guard, 'net11.0')
               if s != orig:
                 open(p, 'w', encoding='utf-8').write(s)
                 count += 1
