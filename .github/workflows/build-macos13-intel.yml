@@ -109,11 +109,18 @@ jobs:
               except Exception:
                 continue
               orig = s
-              # DotNet_Version 11.0 -> 10.0
-              s = s.replace('<DotNet_Version>11.0</DotNet_Version>', '<DotNet_Version>10.0</DotNet_Version>')
-              # 双目标 net10.0;net11.0 -> net10.0（避免重复）
+              # 所有 DotNet_Version 变体（含子模块用的 STS/LTS）统一为 10.0
+              import re as _re
+              s = _re.sub(r'(<DotNet_Version(?:_STS|_LTS)?>)11\.0(</DotNet_Version(?:_STS|_LTS)?>)',
+                          lambda m: m.group(1) + '10.0' + m.group(2), s)
+              # 双目标（字面量）net10.0;net11.0 -> net10.0（避免重复）
               s = s.replace('net10.0;net11.0', 'net10.0')
               s = s.replace('net11.0;net10.0', 'net10.0')
+              # 变量形式双目标：LTS 与 STS 同为 10.0 会重复，去掉第二段
+              s = s.replace('net$(DotNet_Version_LTS);net$(DotNet_Version_STS)', 'net$(DotNet_Version_LTS)')
+              s = s.replace('net$(DotNet_Version_LTS)-macos;net$(DotNet_Version_STS)-macos', 'net$(DotNet_Version_LTS)-macos')
+              s = s.replace('net$(DotNet_Version_LTS)-windows10.0.19041.0;net$(DotNet_Version_STS)-windows10.0.19041.0',
+                            'net$(DotNet_Version_LTS)-windows10.0.19041.0')
               # 其余 net11.0 -> net10.0
               s = s.replace('net11.0', 'net10.0')
               if s != orig:
