@@ -250,6 +250,29 @@ jobs:
           export MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS"
           bash build/native-dtls/build-macos-x64.sh
 
+      # Intel runner 上构建 osx-x64 时，SkiaSharp/HarfBuzz 的 universal dylib
+      # 在 install_name_tool 改 rpath 时会因 arm64 切片 load command 空间不足而失败。
+      # 预先把 NuGet 缓存里的 universal dylib 削薄为 x86_64（我们只要 Intel 版）。
+      - name: Thin universal native dylibs to x86_64
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          echo "==> restore app project to populate NuGet cache"
+          dotnet restore src/BD.WTTS.Client.Avalonia.App/BD.WTTS.Client.Avalonia.App.csproj \
+            -p:WttsDesktopTargetFrameworks=net10.0-macos
+          nuget_root="${HOME}/.nuget/packages"
+          echo "==> thinning universal dylibs under $nuget_root"
+          count=0
+          while IFS= read -r -d '' lib; do
+            if lipo -info "$lib" 2>/dev/null | grep -q "arm64.*x86_64\|x86_64.*arm64"; then
+              echo "  thinning: $lib"
+              lipo -thin x86_64 "$lib" -output "$lib.thin" && mv "$lib.thin" "$lib"
+              count=$((count+1))
+            fi
+          done < <(find "$nuget_root" -type f -name '*.dylib' -print0 2>/dev/null)
+          echo "thinned $count universal dylibs"
+
       - name: Publish (JIT + Native AOT)
         shell: bash
         working-directory: source
