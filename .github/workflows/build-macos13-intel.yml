@@ -204,6 +204,37 @@ jobs:
           # macOS 走 DMG 打包，不会调用 CreateZstdPack；这里仅替换以通过编译。
           sed -i.bak 's#new ZstandardStream(fs, new ZstandardCompressionOptions { Quality = maxCompressionLevel })#new GZipOutputStream(fs, 9)#' src/BD.WTTS.Client.Tools.Publish/Commands/ICompressedPackageCommand.cs
 
+          echo "==> 禁用 SDK 内部 codesign（其 stamp 逻辑会把 dylib 覆盖成文本）"
+          # 在 src/Directory.Build.props 注入 EnableCodeSigning=false（app 项目在 src 下）。
+          # 由 create-dmg.sh 里的手动 ad-hoc 签名 + 发布工具自身的签名替代。
+          python3 - <<'PY2'
+          p = "src/Directory.Build.props"
+          s = open(p, encoding="utf-8").read()
+          if "EnableCodeSigning" not in s:
+              s = s.replace("</Project>",
+                  "  <PropertyGroup>\n    <EnableCodeSigning>false</EnableCodeSigning>\n  </PropertyGroup>\n</Project>")
+              open(p, "w", encoding="utf-8").write(s)
+          print("patched src/Directory.Build.props: EnableCodeSigning=false")
+          PY2
+
+          echo "==> create-dmg.sh: 打包前手动对所有 Mach-O 做 ad-hoc 签名"
+          # .NET 10 macOS workload 的 _CodesignAppBundle 存在 stamp 文件路径 bug：
+          # 对绝对路径的 dylib，Path.Combine(stampDir, absPath) 直接返回 absPath，
+          # 于是把 stamp 字符串写进了 dylib 本身（17 个运行时 dylib 变成 235 字节文本，
+          # 应用启动报 "not a mach-o file"）。CI 里禁用 SDK 内部签名，改为这里手动签名。
+          python3 - <<'PY'
+          p = "build/macos/create-dmg.sh"
+          s = open(p, encoding="utf-8").read()
+          marker = '/usr/bin/codesign --verify --deep --strict "$mount_point/Steam++.app"'
+          assert marker in s, "create-dmg.sh marker not found"
+          line = '# SDK codesign disabled in CI (stamp bug); ad-hoc sign all native binaries here.'
+          find = 'find "$mount_point/Steam++.app" -type f \\( -name "*.dylib" -o -name "*.metallib" \\) -exec /usr/bin/codesign --force --sign - --timestamp=none {} \\; 2>/dev/null || true'
+          inject = line + "\\n" + find + "\\n"
+          s = s.replace(marker, inject + marker, 1)
+          open(p, "w", encoding="utf-8").write(s)
+          print("patched create-dmg.sh with manual codesign")
+          PY
+
           echo "==> 校验改动结果"
           grep -n "DotNet_Version" src/Directory.Build.props
           grep -rn "SupportedOSPlatformVersion.*macos" src/TFM_*.props
