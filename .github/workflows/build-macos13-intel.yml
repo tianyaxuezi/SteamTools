@@ -156,6 +156,35 @@ jobs:
           print(f'patched {count} props (macOS min version)')
           PY
 
+          echo "==> 抑制 .NET 11 runtime-async 预览 API 在 .NET 10 下的诊断 (CA2252/SYSLIB5007)"
+          # 代码使用了 .NET 11 的 runtime-async 特性（AsyncHelpers / TaskLike），
+          # 在 .NET 10 下这些 API 标记为预览，需抑制相应诊断才能编译。
+          python3 - <<'PY'
+          import os, re
+          count = 0
+          for root, dirs, files in os.walk('.'):
+            dirs[:] = [d for d in dirs if d not in ('obj', 'bin', '.git')]
+            for name in files:
+              if not name.endswith('.props'):
+                continue
+              p = os.path.join(root, name)
+              try:
+                s = open(p, encoding='utf-8').read()
+              except Exception:
+                continue
+              orig = s
+              if re.search(r'<NoWarn>', s):
+                s = re.sub(r'(<NoWarn>)([^<]*)(</NoWarn>)',
+                           lambda m: m.group(1) + m.group(2) + ';CA2252;SYSLIB5007' + m.group(3), s, count=1)
+              else:
+                s = re.sub(r'(<Project[^>]*>)',
+                           r'\1\n  <PropertyGroup>\n    <NoWarn>$(NoWarn);CA2252;SYSLIB5007</NoWarn>\n  </PropertyGroup>', s, count=1)
+              if s != orig:
+                open(p, 'w', encoding='utf-8').write(s)
+                count += 1
+          print(f'patched {count} props (NoWarn CA2252/SYSLIB5007)')
+          PY
+
           echo "==> build/native-dtls/build-macos-x64.sh: deployment target 14.0 -> ${MIN_MACOS}"
           sed -i.bak "s#MACOSX_DEPLOYMENT_TARGET:-14\.0#MACOSX_DEPLOYMENT_TARGET:-${MIN_MACOS}#" build/native-dtls/build-macos-x64.sh
 
