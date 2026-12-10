@@ -37,12 +37,31 @@ jobs:
       MIN_MACOS: '13.0'
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (without submodules)
         uses: actions/checkout@v7
         with:
           path: source
-          submodules: recursive
+          submodules: false
           persist-credentials: false
+
+      - name: Init submodules with retry
+        shell: bash
+        working-directory: source
+        run: |
+          set -euo pipefail
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          for attempt in 1 2 3 4 5; do
+            echo "=== submodule update attempt $attempt ==="
+            if git submodule update --init --recursive 2>&1; then
+              echo "submodules OK"
+              exit 0
+            fi
+            echo "submodule update failed, retrying..."
+            sleep 10
+          done
+          echo "ERROR: could not fetch submodules after 5 attempts" >&2
+          exit 1
 
       - name: Diagnose environment
         shell: bash
