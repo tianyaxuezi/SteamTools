@@ -90,20 +90,64 @@ jobs:
           print(open(path, encoding="utf-8").read())
           PY
 
-          echo "==> src/Directory.Build.props: DotNet_Version 11.0 -> 10.0"
-          sed -i.bak 's#<DotNet_Version>11\.0</DotNet_Version>#<DotNet_Version>10.0</DotNet_Version>#' src/Directory.Build.props
+          echo "==> 全局降级 .NET 11 -> 10（含所有子模块）"
+          # 子模块（ref/Common 等）各自带有 DotNet_Version=11.0 / net11.0，
+          # 必须一并改，否则 .NET 10 SDK 会报 NETSDK1045。
+          # 用 python 精确处理，避免 net10.0;net11.0 变成重复的 net10.0;net10.0。
+          python3 - <<'PY'
+          import os, re
+          exts = ('.props', '.targets', '.csproj')
+          count = 0
+          for root, dirs, files in os.walk('.'):
+            dirs[:] = [d for d in dirs if d not in ('obj', 'bin', '.git')]
+            for name in files:
+              if not name.endswith(exts):
+                continue
+              p = os.path.join(root, name)
+              try:
+                s = open(p, encoding='utf-8').read()
+              except Exception:
+                continue
+              orig = s
+              # DotNet_Version 11.0 -> 10.0
+              s = s.replace('<DotNet_Version>11.0</DotNet_Version>', '<DotNet_Version>10.0</DotNet_Version>')
+              # 双目标 net10.0;net11.0 -> net10.0（避免重复）
+              s = s.replace('net10.0;net11.0', 'net10.0')
+              s = s.replace('net11.0;net10.0', 'net10.0')
+              # 其余 net11.0 -> net10.0
+              s = s.replace('net11.0', 'net10.0')
+              if s != orig:
+                open(p, 'w', encoding='utf-8').write(s)
+                count += 1
+          print(f'patched {count} project files (.NET 11 -> 10)')
+          PY
 
           echo "==> TFM props: macOS SupportedOSPlatformVersion 14.0 -> ${MIN_MACOS}"
-          for f in \
-            src/TFM_NETX_WITH_ALL.props \
-            src/TFM_NETX_SINGLE.props \
-            src/TFM_NETX_WITH_WINDOWS.props \
-            src/TFM_NETX_WITH_DESKTOP.props; do
-            sed -i.bak "s#\(GetTargetPlatformIdentifier('\$(TargetFramework)')) == 'macos'\">\)14\.0#\1${MIN_MACOS}#" "$f"
-          done
-
-          echo "==> Directory.Build.targets: net11.0 -> net10.0"
-          sed -i.bak 's#net11\.0#net10.0#g' Directory.Build.targets
+          # 对主项目与各子模块的所有 props 生效
+          python3 - "$MIN_MACOS" <<'PY'
+          import os, sys, re
+          min_ver = sys.argv[1]
+          count = 0
+          for root, dirs, files in os.walk('.'):
+            dirs[:] = [d for d in dirs if d not in ('obj', 'bin', '.git')]
+            for name in files:
+              if not name.endswith('.props'):
+                continue
+              p = os.path.join(root, name)
+              try:
+                s = open(p, encoding='utf-8').read()
+              except Exception:
+                continue
+              # 仅替换 macos 平台的 SupportedOSPlatformVersion
+              new = re.sub(
+                r"(SupportedOSPlatformVersion[^>]*'macos'[^>]*>)14\.0(</SupportedOSPlatformVersion>)",
+                rf"\g<1>{min_ver}\g<2>", s)
+              if new != s:
+                open(p, 'w', encoding='utf-8').write(new)
+                count += 1
+                print('  patched', p)
+          print(f'patched {count} props (macOS min version)')
+          PY
 
           echo "==> build/native-dtls/build-macos-x64.sh: deployment target 14.0 -> ${MIN_MACOS}"
           sed -i.bak "s#MACOSX_DEPLOYMENT_TARGET:-14\.0#MACOSX_DEPLOYMENT_TARGET:-${MIN_MACOS}#" build/native-dtls/build-macos-x64.sh
